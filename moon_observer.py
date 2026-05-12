@@ -25,6 +25,26 @@ class ObservationResult:
     dark_sky: bool
 
 
+POLAND_LOCATIONS: list[tuple[str, float, float]] = [
+    ("Swinoujscie", 53.9105, 14.2470),
+    ("Szczecin", 53.4285, 14.5528),
+    ("Gdansk", 54.3520, 18.6466),
+    ("Olsztyn", 53.7784, 20.4801),
+    ("Bialystok", 53.1325, 23.1688),
+    ("Bydgoszcz", 53.1235, 18.0084),
+    ("Poznan", 52.4064, 16.9252),
+    ("Warszawa", 52.2297, 21.0122),
+    ("Lodz", 51.7592, 19.4550),
+    ("Lublin", 51.2465, 22.5684),
+    ("Wroclaw", 51.1079, 17.0385),
+    ("Opole", 50.6751, 17.9213),
+    ("Katowice", 50.2649, 19.0238),
+    ("Krakow", 50.0647, 19.9450),
+    ("Rzeszow", 50.0412, 21.9991),
+    ("Zakopane", 49.2992, 19.9496),
+]
+
+
 def illumination_from_phase(phase_value: float) -> float:
     """Przyblizenie oswietlenia tarczy Ksiezyca na podstawie fazy 0..28."""
     return (1.0 - math.cos(2.0 * math.pi * (phase_value / 28.0))) / 2.0
@@ -140,6 +160,36 @@ def find_best_observations(
     return final_sorted[:top_n]
 
 
+def find_best_places_in_poland(
+    timezone_name: str,
+    step_minutes: int,
+    top_n: int,
+    min_moon_altitude: float,
+    max_sun_altitude: float,
+) -> list[tuple[str, ObservationResult]]:
+    ranked: list[tuple[str, ObservationResult]] = []
+    for place_name, lat, lon in POLAND_LOCATIONS:
+        try:
+            best = find_best_observations_auto_range(
+                latitude=lat,
+                longitude=lon,
+                timezone_name=timezone_name,
+                step_minutes=step_minutes,
+                top_n=1,
+                min_moon_altitude=min_moon_altitude,
+                max_sun_altitude=max_sun_altitude,
+            )[0]
+        except RuntimeError:
+            continue
+        ranked.append((place_name, best))
+
+    if not ranked:
+        raise RuntimeError("Nie znaleziono miejsca w Polsce spelniajacego zadane filtry.")
+
+    ranked.sort(key=lambda item: item[1].score, reverse=True)
+    return ranked[:top_n]
+
+
 def find_best_observations_auto_range(
     latitude: float,
     longitude: float,
@@ -179,8 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Oblicza najlepsza date i godzine obserwacji Ksiezyca."
     )
-    parser.add_argument("--lat", type=float, required=True, help="Szerokosc geograficzna.")
-    parser.add_argument("--lon", type=float, required=True, help="Dlugosc geograficzna.")
+    parser.add_argument("--lat", type=float, required=False, help="Szerokosc geograficzna.")
+    parser.add_argument("--lon", type=float, required=False, help="Dlugosc geograficzna.")
     parser.add_argument(
         "--tz",
         type=str,
@@ -207,11 +257,38 @@ def build_parser() -> argparse.ArgumentParser:
         default=-6.0,
         help="Maksymalna wysokosc Slonca (w stopniach), np. -18 dla nocy astronomicznej.",
     )
+    parser.add_argument(
+        "--find-place-poland",
+        action="store_true",
+        help="Zamiast jednego punktu szuka najlepszego miejsca w Polsce.",
+    )
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
+    if args.find_place_poland:
+        places = find_best_places_in_poland(
+            timezone_name=args.tz,
+            step_minutes=args.step,
+            top_n=args.top,
+            min_moon_altitude=args.min_moon_alt,
+            max_sun_altitude=args.max_sun_alt,
+        )
+        print(f"{len(places)} najlepszych miejsc w Polsce dla zadanych filtrow:")
+        for idx, (place_name, result) in enumerate(places, start=1):
+            print(
+                f"{idx}. {place_name}: {result.when.strftime('%Y-%m-%d %H:%M %Z')} | "
+                f"Moon: {result.moon_altitude_deg:.2f} deg | "
+                f"Sun: {result.sun_altitude_deg:.2f} deg | "
+                f"Illum: {result.moon_illumination * 100:.1f}% | "
+                f"Ciemne niebo: {'tak' if result.dark_sky else 'nie'}"
+            )
+        return
+
+    if args.lat is None or args.lon is None:
+        raise SystemExit("Dla pojedynczej lokalizacji podaj --lat oraz --lon.")
+
     if args.days is None:
         results = find_best_observations_auto_range(
             args.lat,
