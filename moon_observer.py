@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
-from dataclasses import dataclass
+import urllib.request
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -23,6 +25,7 @@ class ObservationResult:
     moon_illumination: float
     score: float
     dark_sky: bool
+    cloud_cover_pct: float | None = field(default=None)
 
 
 POLAND_LOCATIONS: list[tuple[str, float, float]] = [
@@ -225,6 +228,42 @@ def find_best_observations_auto_range(
     ) from last_error
 
 
+def fetch_cloud_cover(
+    latitude: float, longitude: float, timezone_name: str
+) -> dict[datetime, float]:
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={latitude}&longitude={longitude}"
+        f"&hourly=cloudcover&timezone={timezone_name}&forecast_days=16"
+    )
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            data = json.loads(resp.read())
+        tz = ZoneInfo(timezone_name)
+        times = data["hourly"]["time"]
+        covers = data["hourly"]["cloudcover"]
+        return {
+            datetime.fromisoformat(t).replace(tzinfo=tz): float(c)
+            for t, c in zip(times, covers)
+        }
+    except Exception:
+        return {}
+
+
+def enrich_with_cloud_cover(
+    results: list[ObservationResult],
+    latitude: float,
+    longitude: float,
+    timezone_name: str,
+) -> None:
+    forecast = fetch_cloud_cover(latitude, longitude, timezone_name)
+    if not forecast:
+        return
+    for result in results:
+        rounded = result.when.replace(minute=0, second=0, microsecond=0)
+        result.cloud_cover_pct = forecast.get(rounded)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Oblicza najlepsza date i godzine obserwacji Ksiezyca."
@@ -265,6 +304,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cloud_str(val: float | None) -> str:
+    return f"{val:.0f}%" if val is not None else "n/d"
+
+
 def main() -> None:
     args = build_parser().parse_args()
     if args.find_place_poland:
@@ -275,6 +318,10 @@ def main() -> None:
             min_moon_altitude=args.min_moon_alt,
             max_sun_altitude=args.max_sun_alt,
         )
+        coords = {name: (lat, lon) for name, lat, lon in POLAND_LOCATIONS}
+        for place_name, result in places:
+            lat, lon = coords[place_name]
+            enrich_with_cloud_cover([result], lat, lon, args.tz)
         print(f"{len(places)} najlepszych miejsc w Polsce dla zadanych filtrow:")
         for idx, (place_name, result) in enumerate(places, start=1):
             print(
@@ -282,6 +329,7 @@ def main() -> None:
                 f"Moon: {result.moon_altitude_deg:.2f} deg | "
                 f"Sun: {result.sun_altitude_deg:.2f} deg | "
                 f"Illum: {result.moon_illumination * 100:.1f}% | "
+                f"Cloud: {_cloud_str(result.cloud_cover_pct)} | "
                 f"Ciemne niebo: {'tak' if result.dark_sky else 'nie'}"
             )
         return
@@ -311,6 +359,7 @@ def main() -> None:
             args.max_sun_alt,
         )
 
+    enrich_with_cloud_cover(results, args.lat, args.lon, args.tz)
     print(f"{len(results)} najlepszych terminow obserwacji Ksiezyca:")
     for idx, result in enumerate(results, start=1):
         print(
@@ -318,6 +367,7 @@ def main() -> None:
             f"Moon: {result.moon_altitude_deg:.2f} deg | "
             f"Sun: {result.sun_altitude_deg:.2f} deg | "
             f"Illum: {result.moon_illumination * 100:.1f}% | "
+            f"Cloud: {_cloud_str(result.cloud_cover_pct)} | "
             f"Ciemne niebo: {'tak' if result.dark_sky else 'nie'}"
         )
 
